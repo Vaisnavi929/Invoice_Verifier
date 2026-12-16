@@ -1,0 +1,15 @@
+﻿# Backend
+Backend/target/
+*.log
+
+# Frontend
+FrontEnd/node_modules/
+FrontEnd/dist/
+FrontEnd/.angular/
+
+# IDE & Secrets
+.idea/
+*.iml
+.env
+.env.*
+!.env.example

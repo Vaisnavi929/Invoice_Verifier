@@ -1,0 +1,568 @@
+<div
+  class="h-screen flex flex-col overflow-hidden bg-slate-100"
+  (dragover)="onDragOver($event)"
+  (dragleave)="onDragLeave($event)"
+  (drop)="onDrop($event)">
+
+  <!-- Compact Top Command Bar -->
+  <header class="h-14 bg-slate-900 text-white px-4 flex items-center justify-between border-b border-slate-800 shrink-0">
+    <div class="flex items-center gap-3">
+      <div class="w-8 h-8 rounded-lg bg-indigo-600 flex items-center justify-center font-bold text-sm">
+        IV
+      </div>
+      <div>
+        <h1 class="text-sm font-bold leading-tight">City Council — Invoice Verification Workbench</h1>
+        <p class="text-[11px] text-slate-400">AI Extraction + Deterministic Financial &amp; Duplicate Controls</p>
+      </div>
+    </div>
+
+    <!-- Summary Metrics + Primary Upload & Export Actions -->
+    <div class="flex items-center gap-2.5">
+      <div class="hidden xl:flex items-center gap-1.5 text-[11px] mr-2">
+        <span class="px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
+          Safe: {{ countByRisk('SAFE_TO_APPROVE') }}
+        </span>
+        <span class="px-2 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30">
+          Review: {{ countByRisk('NEEDS_REVIEW') }}
+        </span>
+        <span class="px-2 py-0.5 rounded bg-rose-500/15 text-rose-300 border border-rose-500/30">
+          Blocked: {{ countByRisk('BLOCKED') }}
+        </span>
+        <span class="px-2 py-0.5 rounded bg-sky-500/15 text-sky-300 border border-sky-500/30">
+          Approved: {{ countApproved() }}
+        </span>
+      </div>
+
+      <label
+        class="px-3 py-1.5 text-xs font-semibold bg-indigo-600 hover:bg-indigo-500 text-white rounded-lg cursor-pointer transition flex items-center gap-1.5 shadow-sm">
+        <input
+          type="file"
+          accept=".pdf,image/png,image/jpeg,image/webp"
+          (change)="onFileSelected($event)"
+          [disabled]="isUploading()"
+          class="hidden" />
+        @if (isUploading()) {
+          <span class="animate-pulse">Extracting...</span>
+        } @else {
+          <span>+ Upload Invoice</span>
+        }
+      </label>
+
+      <button
+        (click)="exportApprovedCsv()"
+        class="px-3 py-1.5 text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-slate-100 border border-slate-700 rounded-lg transition cursor-pointer">
+        Export CSV ({{ countApproved() }})
+      </button>
+    </div>
+  </header>
+
+  @if (errorMessage()) {
+    <div class="bg-rose-600 text-white px-4 py-2 text-xs flex justify-between items-center shrink-0">
+      <span class="font-medium">{{ errorMessage() }}</span>
+      <button (click)="errorMessage.set(null)" class="font-bold px-2 cursor-pointer">✕</button>
+    </div>
+  }
+
+  <!-- Drag & Drop Overlay -->
+  @if (isDraggingOver()) {
+    <div class="fixed inset-0 z-50 bg-indigo-950/75 backdrop-blur-xs flex items-center justify-center pointer-events-none">
+      <div class="bg-white rounded-2xl p-8 text-center shadow-2xl border-2 border-dashed border-indigo-500">
+        <p class="text-base font-bold text-slate-900">Drop Supplier Invoice to Extract &amp; Verify</p>
+        <p class="text-xs text-slate-500 mt-1">Supports PDF, PNG, JPG, WEBP up to 15 MB</p>
+      </div>
+    </div>
+  }
+
+  <!-- 3-Pane Locked Viewport Workspace -->
+  <div class="flex-1 grid grid-cols-12 overflow-hidden">
+
+    <!-- PANE 1: Compact Invoice Queue (2.5 cols -> 3 cols) -->
+    <aside class="col-span-12 lg:col-span-3 xl:col-span-2 bg-white border-r border-slate-200 flex flex-col overflow-hidden">
+      <!-- Search & Filter Bar -->
+      <div class="p-2.5 border-b border-slate-200 space-y-2 bg-slate-50/70 shrink-0">
+        <input
+          type="text"
+          [ngModel]="searchQuery()"
+          (ngModelChange)="searchQuery.set($event)"
+          placeholder="Search vendor or #..."
+          class="w-full text-xs bg-white border border-slate-300 rounded-md px-2.5 py-1.5 focus:outline-none focus:border-indigo-500" />
+
+        <div class="grid grid-cols-4 gap-1 text-[10px] font-semibold">
+          <button
+            (click)="queueFilter.set('ALL')"
+            [ngClass]="queueFilter() === 'ALL' ? 'bg-slate-800 text-white' : 'bg-white text-slate-600 border border-slate-200'"
+            class="py-1 rounded cursor-pointer">
+            All
+          </button>
+          <button
+            (click)="queueFilter.set('ACTION_NEEDED')"
+            [ngClass]="queueFilter() === 'ACTION_NEEDED' ? 'bg-amber-600 text-white' : 'bg-white text-slate-600 border border-slate-200'"
+            class="py-1 rounded cursor-pointer">
+            Pending
+          </button>
+          <button
+            (click)="queueFilter.set('BLOCKED')"
+            [ngClass]="queueFilter() === 'BLOCKED' ? 'bg-rose-600 text-white' : 'bg-white text-slate-600 border border-slate-200'"
+            class="py-1 rounded cursor-pointer">
+            Blocked
+          </button>
+          <button
+            (click)="queueFilter.set('APPROVED')"
+            [ngClass]="queueFilter() === 'APPROVED' ? 'bg-emerald-600 text-white' : 'bg-white text-slate-600 border border-slate-200'"
+            class="py-1 rounded cursor-pointer">
+            Approved
+          </button>
+        </div>
+      </div>
+
+      <!-- Queue List -->
+      <div class="flex-1 overflow-y-auto divide-y divide-slate-100">
+        @if (filteredInvoices().length === 0) {
+          <div class="p-6 text-center text-xs text-slate-400">
+            No invoices match this filter.<br />Click <strong>+ Upload Invoice</strong> above.
+          </div>
+        }
+
+        @for (inv of filteredInvoices(); track inv.id) {
+          <button
+            (click)="selectInvoice(inv)"
+            [ngClass]="selectedInvoice()?.id === inv.id ? 'bg-indigo-50/90 border-l-4 border-l-indigo-600' : 'hover:bg-slate-50 border-l-4 border-l-transparent'"
+            class="w-full text-left px-3 py-2.5 transition cursor-pointer block">
+            <div class="flex items-center justify-between gap-1.5">
+              <span class="text-xs font-bold text-slate-900 truncate">
+                {{ inv.vendorName || 'Unknown Vendor' }}
+              </span>
+              <span
+                class="text-[9px] font-bold px-1.5 py-0.5 rounded uppercase shrink-0"
+                [ngClass]="{
+                  'bg-emerald-100 text-emerald-800': inv.status === 'APPROVED' && inv.riskLevel !== 'OVERRIDDEN',
+                  'bg-teal-100 text-teal-800': inv.riskLevel === 'OVERRIDDEN',
+                  'bg-rose-200 text-rose-900': inv.status === 'REJECTED',
+                  'bg-amber-100 text-amber-800': inv.status === 'PENDING_REVIEW' && inv.riskLevel === 'NEEDS_REVIEW',
+                  'bg-rose-100 text-rose-800': inv.status === 'PENDING_REVIEW' && inv.riskLevel === 'BLOCKED',
+                  'bg-emerald-50 text-emerald-700': inv.status === 'PENDING_REVIEW' && inv.riskLevel === 'SAFE_TO_APPROVE'
+                }">
+                @if (inv.riskLevel === 'OVERRIDDEN') {
+                  OVERRIDDEN
+                } @else if (inv.status === 'APPROVED') {
+                  APPROVED
+                } @else if (inv.status === 'REJECTED') {
+                  REJECTED
+                } @else {
+                  {{ inv.riskLevel.replaceAll('_', ' ') }}
+                }
+              </span>
+            </div>
+
+            <div class="flex items-center justify-between text-[11px] text-slate-600 mt-1">
+              <span class="truncate">#{{ inv.invoiceNumber || 'N/A' }}</span>
+              <span class="font-semibold text-slate-900">{{ inv.currency }} {{ inv.totalAmount ?? '—' }}</span>
+            </div>
+
+            <div class="text-[10px] text-slate-400 mt-0.5 truncate">
+              {{ inv.fileName }}
+            </div>
+          </button>
+        }
+      </div>
+    </aside>
+
+    <!-- MAIN AREA -->
+    @if (!selectedInvoice()) {
+      <main class="col-span-12 lg:col-span-9 xl:col-span-10 flex items-center justify-center p-8">
+        <div class="bg-white rounded-xl border border-slate-200 p-10 text-center max-w-md shadow-sm">
+          <p class="text-sm font-bold text-slate-800">No Invoice Selected</p>
+          <p class="text-xs text-slate-500 mt-1">
+            Upload a supplier PDF or image scan (or drag &amp; drop anywhere on this window) to begin verification.
+          </p>
+        </div>
+      </main>
+    } @else {
+      @let inv = selectedInvoice()!;
+
+        <!-- PANE 2: Document Inspector with True CSS-Scaled Zoom -->
+      <section class="col-span-12 lg:col-span-4 xl:col-span-5 bg-slate-200/70 border-r border-slate-300 flex flex-col overflow-hidden">
+        <!-- Document Toolbar -->
+        <div class="h-10 bg-white border-b border-slate-200 px-3 flex items-center justify-between gap-2 shrink-0">
+          <div class="flex items-center gap-2 min-w-0">
+            <span class="text-[11px] font-bold px-1.5 py-0.5 rounded bg-slate-100 text-slate-600">#{{ inv.id }}</span>
+            <span class="text-xs font-semibold text-slate-800 truncate" [title]="inv.fileName">{{ inv.fileName }}</span>
+          </div>
+
+          @if (getPreview(inv.id)) {
+            <div class="flex items-center gap-1 shrink-0">
+              <button
+                (click)="zoomOut()"
+                title="Zoom Out"
+                class="w-6 h-6 flex items-center justify-center text-xs font-bold bg-slate-100 hover:bg-slate-200 text-slate-700 rounded cursor-pointer">
+                −
+              </button>
+              <span class="text-[11px] font-semibold text-slate-700 w-11 text-center select-none">
+                {{ zoomLevel() }}%
+              </span>
+              <button
+                (click)="zoomIn()"
+                title="Zoom In"
+                class="w-6 h-6 flex items-center justify-center text-xs font-bold bg-slate-100 hover:bg-slate-200 text-slate-700 rounded cursor-pointer">
+                +
+              </button>
+              <button
+                (click)="resetZoom()"
+                class="px-2 h-6 text-[11px] font-medium bg-slate-100 hover:bg-slate-200 text-slate-700 rounded cursor-pointer">
+                100%
+              </button>
+              <button
+                (click)="openPreviewInNewTab()"
+                title="Open Original File in New Tab"
+                class="px-2 h-6 text-[11px] font-semibold bg-indigo-50 hover:bg-indigo-100 text-indigo-700 rounded cursor-pointer">
+                Open ↗
+              </button>
+            </div>
+          }
+        </div>
+
+        <!-- Scrollable Scaled Viewport -->
+        <div class="flex-1 overflow-auto p-3">
+          @if (getPreview(inv.id); as preview) {
+            <div
+              class="origin-top-left transition-all duration-150 mx-auto"
+              [style.width.%]="zoomLevel()"
+              [style.height.px]="820 * (zoomLevel() / 100)">
+              @if (preview.isPdf) {
+                <iframe
+                  [src]="preview.safeUrl"
+                  [style.transform]="'scale(' + (zoomLevel() / 100) + ')'"
+                  [style.width.%]="10000 / zoomLevel()"
+                  [style.height.px]="820"
+                  class="origin-top-left rounded-lg border border-slate-300 bg-white shadow-sm">
+                </iframe>
+              } @else {
+                <img
+                  [src]="preview.safeUrl"
+                  alt="Invoice scan"
+                  class="w-full h-auto rounded-lg border border-slate-300 bg-white shadow-sm" />
+              }
+            </div>
+          } @else {
+            <div class="h-full flex flex-col items-center justify-center text-center p-6 text-xs text-slate-500">
+              <p class="font-semibold text-slate-700">Session Preview Expired</p>
+              <p class="mt-1">Source preview is held in memory for files uploaded during the active browser session.</p>
+              <code class="mt-2 text-[10px] bg-white px-2 py-1 rounded border border-slate-200">SHA-256: {{ inv.fileHash }}</code>
+            </div>
+          }
+        </div>
+      </section>
+
+      <!-- PANE 3: Verification Engine & Compact Field Editor -->
+      <section class="col-span-12 lg:col-span-5 xl:col-span-5 bg-slate-50 flex flex-col overflow-hidden">
+
+        <!-- Pinned Decision Action Bar -->
+        <div class="bg-white border-b border-slate-200 px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 shrink-0 shadow-2xs">
+          <div class="flex items-center gap-2">
+            <span
+              class="px-2.5 py-1 rounded-md text-xs font-extrabold tracking-wide uppercase"
+              [ngClass]="{
+                'bg-emerald-100 text-emerald-900': inv.riskLevel === 'SAFE_TO_APPROVE',
+                'bg-amber-100 text-amber-900': inv.riskLevel === 'NEEDS_REVIEW',
+                'bg-rose-100 text-rose-900': inv.riskLevel === 'BLOCKED',
+                'bg-teal-100 text-teal-900': inv.riskLevel === 'OVERRIDDEN'
+              }">
+              {{ inv.riskLevel.replaceAll('_', ' ') }}
+            </span>
+
+            <span class="text-xs font-semibold text-slate-600">
+              • {{ inv.status }}
+            </span>
+
+            <span class="text-[11px] text-slate-400">
+              ({{ ((inv.aiConfidenceScore ?? 0) * 100) | number:'1.0-0' }}% AI conf.)
+            </span>
+          </div>
+
+          <div class="flex items-center gap-1.5">
+            <button
+              (click)="saveAndReverify()"
+              [disabled]="isSaving()"
+              class="px-2.5 py-1.5 text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-white rounded-md cursor-pointer">
+              {{ isSaving() ? 'Checking...' : 'Save & Re-Verify' }}
+            </button>
+
+            @if (inv.riskLevel === 'BLOCKED' && !hasUnsavedChanges()) {
+              <button
+                (click)="approve(true)"
+                title="Override blocking flags and approve with audit trail"
+                class="px-2.5 py-1.5 text-xs font-semibold bg-amber-600 hover:bg-amber-500 text-white rounded-md cursor-pointer">
+                Override &amp; Approve
+              </button>
+            } @else {
+              <button
+                (click)="approve(false)"
+                class="px-2.5 py-1.5 text-xs font-semibold bg-emerald-600 hover:bg-emerald-500 text-white rounded-md cursor-pointer">
+                Approve
+              </button>
+            }
+
+            <button
+              (click)="reject()"
+              class="px-2.5 py-1.5 text-xs font-semibold bg-rose-600 hover:bg-rose-500 text-white rounded-md cursor-pointer">
+              Reject
+            </button>
+          </div>
+        </div>
+
+        <!-- Scrollable Verification Details & Compact Form -->
+        <div class="flex-1 overflow-y-auto p-3.5 space-y-3">
+
+          <!-- Verification Findings Card -->
+          <div
+            class="rounded-lg p-3 border text-xs"
+            [ngClass]="{
+              'bg-emerald-50/80 border-emerald-200': inv.riskLevel === 'SAFE_TO_APPROVE',
+              'bg-amber-50/80 border-amber-200': inv.riskLevel === 'NEEDS_REVIEW',
+              'bg-rose-50/80 border-rose-200': inv.riskLevel === 'BLOCKED',
+              'bg-teal-50/80 border-teal-200': inv.riskLevel === 'OVERRIDDEN'
+            }">
+            @if (inv.scanQualityNotes) {
+              <div class="text-slate-700 mb-2">
+                <span class="font-bold text-slate-900">Document Scan Check:</span> {{ inv.scanQualityNotes }}
+              </div>
+            }
+
+            @if (inv.flags.length > 0) {
+              <div class="space-y-1">
+                @for (flag of inv.flags; track flag.id ?? $index) {
+                  <div
+                    class="px-2.5 py-1.5 rounded flex items-start gap-2 font-medium"
+                    [ngClass]="{
+                      'bg-rose-100/90 text-rose-950': flag.severity === 'BLOCKING',
+                      'bg-amber-100/90 text-amber-950': flag.severity === 'WARNING',
+                      'bg-teal-100/90 text-teal-950': flag.severity === 'INFO'
+                    }">
+                    <span class="font-extrabold text-[10px] uppercase px-1.5 py-0.5 rounded bg-white/70 shrink-0">
+                      {{ flag.severity }}
+                    </span>
+                    <span>{{ flag.message }}</span>
+                  </div>
+                }
+              </div>
+            } @else {
+              <p class="text-emerald-900 font-semibold">
+                ✓ All arithmetic, date, currency, required-field, and duplicate checks passed.
+              </p>
+            }
+          </div>
+
+          <!-- Compact Invoice Header Fields -->
+          <div class="bg-white rounded-lg border border-slate-200 p-3 shadow-2xs">
+            <div class="flex items-center justify-between mb-2">
+              <h3 class="text-xs font-bold uppercase tracking-wider text-slate-600">Extracted Invoice Fields</h3>
+              @if (hasUnsavedChanges()) {
+                <span class="text-[11px] font-semibold text-amber-600">● Unsaved edits</span>
+              }
+            </div>
+
+            <div class="grid grid-cols-3 gap-2.5 text-xs">
+              <div class="col-span-3 sm:col-span-1">
+                <label class="block text-[11px] font-medium text-slate-500 mb-0.5">Vendor Name</label>
+                <input
+                  [(ngModel)]="editForm.vendorName"
+                  (ngModelChange)="markDirty()"
+                  class="w-full border border-slate-300 rounded px-2 py-1 text-xs font-medium focus:outline-none focus:border-indigo-500" />
+              </div>
+
+              <div>
+                <label class="block text-[11px] font-medium text-slate-500 mb-0.5">Invoice Number</label>
+                <input
+                  [(ngModel)]="editForm.invoiceNumber"
+                  (ngModelChange)="markDirty()"
+                  class="w-full border border-slate-300 rounded px-2 py-1 text-xs font-medium focus:outline-none focus:border-indigo-500" />
+              </div>
+
+              <div>
+                <label class="block text-[11px] font-medium text-slate-500 mb-0.5">PO Number</label>
+                <input
+                  [(ngModel)]="editForm.poNumber"
+                  (ngModelChange)="markDirty()"
+                  placeholder="Missing"
+                  class="w-full border border-slate-300 rounded px-2 py-1 text-xs font-medium focus:outline-none focus:border-indigo-500" />
+              </div>
+
+              <div>
+                <label class="block text-[11px] font-medium text-slate-500 mb-0.5">Invoice Date</label>
+                <input
+                  type="date"
+                  [(ngModel)]="editForm.invoiceDate"
+                  (ngModelChange)="markDirty()"
+                  class="w-full border border-slate-300 rounded px-2 py-1 text-xs focus:outline-none focus:border-indigo-500" />
+              </div>
+
+              <div>
+                <label class="block text-[11px] font-medium text-slate-500 mb-0.5">Due Date</label>
+                <input
+                  type="date"
+                  [(ngModel)]="editForm.dueDate"
+                  (ngModelChange)="markDirty()"
+                  class="w-full border border-slate-300 rounded px-2 py-1 text-xs focus:outline-none focus:border-indigo-500" />
+              </div>
+
+              <div>
+                <label class="block text-[11px] font-medium text-slate-500 mb-0.5">Currency</label>
+                <input
+                  [(ngModel)]="editForm.currency"
+                  (ngModelChange)="markDirty()"
+                  class="w-full border border-slate-300 rounded px-2 py-1 text-xs uppercase font-semibold focus:outline-none focus:border-indigo-500" />
+              </div>
+            </div>
+
+            <!-- Financial Totals & Live Math Reconciliation Bar -->
+            <div class="mt-3 pt-2.5 border-t border-slate-100">
+              <div class="grid grid-cols-3 gap-2.5 text-xs">
+                <div>
+                  <label class="block text-[11px] font-medium text-slate-500 mb-0.5">Subtotal</label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    [(ngModel)]="editForm.subtotal"
+                    (ngModelChange)="markDirty()"
+                    class="w-full border border-slate-300 rounded px-2 py-1 text-xs font-mono focus:outline-none focus:border-indigo-500" />
+                </div>
+
+                <div>
+                  <label class="block text-[11px] font-medium text-slate-500 mb-0.5">Tax / VAT</label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    [(ngModel)]="editForm.taxAmount"
+                    (ngModelChange)="markDirty()"
+                    class="w-full border border-slate-300 rounded px-2 py-1 text-xs font-mono focus:outline-none focus:border-indigo-500" />
+                </div>
+
+                <div>
+                  <label class="block text-[11px] font-bold text-slate-700 mb-0.5">Total Amount</label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    [(ngModel)]="editForm.totalAmount"
+                    (ngModelChange)="markDirty()"
+                    class="w-full border border-slate-400 rounded px-2 py-1 text-xs font-mono font-bold bg-slate-50 focus:outline-none focus:border-indigo-500" />
+                </div>
+              </div>
+
+              <!-- Live Math Check Strip -->
+              <div class="mt-2 px-2.5 py-1.5 rounded bg-slate-100 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                <div class="text-slate-600">
+                  <span>Lines Sum: <strong>{{ getLineItemsSum() | number:'1.2-2' }}</strong></span>
+                  <span class="mx-1.5">•</span>
+                  <span>Sub + Tax: <strong>{{ getExpectedTotal() | number:'1.2-2' }}</strong></span>
+                  <span class="ml-1.5 font-bold" [ngClass]="isMathBalanced() ? 'text-emerald-700' : 'text-rose-700'">
+                    {{ isMathBalanced() ? '✓ Balanced' : '✗ Total Mismatch' }}
+                  </span>
+                </div>
+
+                <button
+                  (click)="recalculateFromLines()"
+                  type="button"
+                  class="text-indigo-600 hover:text-indigo-800 font-semibold cursor-pointer">
+                  Auto-sum from lines
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Compact Line Items Table -->
+          <div class="bg-white rounded-lg border border-slate-200 p-3 shadow-2xs">
+            <div class="flex justify-between items-center mb-1.5">
+              <h3 class="text-xs font-bold uppercase tracking-wider text-slate-600">
+                Line Items ({{ editForm.lineItems.length }})
+              </h3>
+              <button
+                (click)="addLineItem()"
+                class="text-xs text-indigo-600 font-semibold hover:underline cursor-pointer">
+                + Add Line
+              </button>
+            </div>
+
+            <div class="overflow-x-auto">
+              <table class="w-full text-xs">
+                <thead class="text-[11px] text-slate-500 border-b border-slate-200">
+                <tr>
+                  <th class="py-1 text-left font-medium">Description</th>
+                  <th class="py-1 text-right font-medium w-16">Qty</th>
+                  <th class="py-1 text-right font-medium w-20">Unit</th>
+                  <th class="py-1 text-right font-medium w-20">Total</th>
+                  <th class="py-1 w-6"></th>
+                </tr>
+                </thead>
+                <tbody class="divide-y divide-slate-100">
+                  @for (item of editForm.lineItems; track $index) {
+                    <tr>
+                      <td class="py-1 pr-1">
+                        <input
+                          [(ngModel)]="item.description"
+                          (ngModelChange)="markDirty()"
+                          class="w-full border border-slate-200 rounded px-1.5 py-1 text-xs" />
+                      </td>
+                      <td class="py-1 px-0.5">
+                        <input
+                          type="number"
+                          step="0.01"
+                          [(ngModel)]="item.quantity"
+                          (ngModelChange)="markDirty()"
+                          class="w-full text-right border border-slate-200 rounded px-1.5 py-1 text-xs font-mono" />
+                      </td>
+                      <td class="py-1 px-0.5">
+                        <input
+                          type="number"
+                          step="0.01"
+                          [(ngModel)]="item.unitPrice"
+                          (ngModelChange)="markDirty()"
+                          class="w-full text-right border border-slate-200 rounded px-1.5 py-1 text-xs font-mono" />
+                      </td>
+                      <td class="py-1 pl-0.5">
+                        <input
+                          type="number"
+                          step="0.01"
+                          [(ngModel)]="item.lineTotal"
+                          (ngModelChange)="markDirty()"
+                          [class.border-rose-400]="isLineRowValid(item) === false"
+                          class="w-full text-right border border-slate-200 rounded px-1.5 py-1 text-xs font-mono" />
+                      </td>
+                      <td class="py-1 text-center">
+                        <button
+                          (click)="removeLineItem($index)"
+                          class="text-slate-400 hover:text-rose-600 cursor-pointer">
+                          ✕
+                        </button>
+                      </td>
+                    </tr>
+                  }
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <!-- Compact Audit Trail -->
+          <div class="bg-white rounded-lg border border-slate-200 p-3 shadow-2xs">
+            <h3 class="text-xs font-bold uppercase tracking-wider text-slate-600 mb-1.5">Audit Trail</h3>
+            <div class="space-y-1 max-h-32 overflow-y-auto text-[11px]">
+              @for (log of auditLogs(); track log.id) {
+                <div class="flex items-center justify-between text-slate-600 py-0.5 border-b border-slate-50">
+                  <span class="truncate">
+                    <strong class="text-slate-800">{{ log.action }}</strong>
+                    @if (log.fieldName) {
+                      — {{ log.fieldName }}: <span class="line-through text-slate-400">{{ log.oldValue ?? 'null' }}</span> → <span class="font-semibold text-slate-900">{{ log.newValue ?? 'null' }}</span>
+                    } @else if (log.newValue) {
+                      — {{ log.newValue }}
+                    }
+                  </span>
+                  <span class="text-[10px] text-slate-400 shrink-0 ml-2">{{ log.performedBy }}</span>
+                </div>
+              }
+            </div>
+          </div>
+
+        </div>
+      </section>
+    }
+  </div>
+</div>
